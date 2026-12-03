@@ -7,7 +7,7 @@
     "product_url": {
       "title": "Product URL",
       "type": "string",
-      "description": "Full URL of the Tokopedia product page. Supports normal, review, mobile, or shared product links, with or without query parameters.",
+      "description": "Tokopedia product page URL, app share link, or numeric product ID. Supports standard, review, mobile, no-suffix, and share links, with or without query parameters.",
       "editor": "textfield",
       "default": "https://www.tokopedia.com/toko-hijab-jasmine/pashmina-kaos-bahan-cotton-rayon-bahan-adem-ringan-dan-lembut-pashmina-kaos-jasmine-1729666273262209327",
       "prefill": "https://www.tokopedia.com/toko-hijab-jasmine/pashmina-kaos-bahan-cotton-rayon-bahan-adem-ringan-dan-lembut-pashmina-kaos-jasmine-1729666273262209327"

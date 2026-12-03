@@ -20,7 +20,7 @@ Each dataset item contains one review with product context, review content, and 
 | Field | Description |
 |-------|-------------|
 | `product_id` | Tokopedia product identifier |
-| `product_url` | Product page URL |
+| `product_url` | Product page URL, or the product ID when that was the input |
 | `product_name` | Product name when available |
 | `shop_name` | Shop or seller name when available |
 | `review_id` | Review identifier |
@@ -36,32 +36,34 @@ Each dataset item contains one review with product context, review content, and 
 | `review_time_relative` | Relative time label such as "3 bulan lalu" |
 | `review_time_iso` | Review timestamp in ISO format when available |
 | `sort_by` | Sort option used in the run |
-| `source_type` | Input source used (`product_url`, `default_url`) |
+| `source_type` | Input source used (`product_url`, `product_id`) |
 | `fetched_at` | Data collection timestamp |
 
 ## How to use Tokopedia Reviews Scraper
 
 1. Open the Actor on Apify Store.
-2. Paste a Tokopedia product URL into `product_url`.
+2. Paste a Tokopedia product URL, app share link, or numeric product ID into `product_url`.
 3. Set the maximum number of reviews with `results_wanted` and the maximum pages with `max_pages`.
 4. Choose a `sort_by` order.
 5. Run the Actor.
 6. Download the dataset or connect it to your workflow through the Apify API.
 
-Accepted URL formats (the Actor normalizes them automatically):
+Accepted input formats (the Actor normalizes them automatically):
 
 - Standard product links: `https://www.tokopedia.com/shop/product-name-1234567890`
+- Product links with no numeric suffix: `https://www.tokopedia.com/shop/product-name`
 - Review links: `https://www.tokopedia.com/shop/product-name-1234567890/review`
 - Links with query parameters or fragments
 - Links without `www`, without `https://`, or with extra spaces
 - Mobile links such as `https://m.tokopedia.com/...`
-- Shared Shop links such as `https://shop-id.tokopedia.com/pdp/...`
+- App share links such as `https://tk.tokopedia.com/...` and `https://vt.tokopedia.com/...`
+- A bare numeric product ID such as `11869486942`
 
 ## Input Parameters
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `product_url` | String | Yes | - | Full URL of the Tokopedia product page. Messy or shared links are normalized automatically. |
+| `product_url` | String | Yes | - | Full URL of the Tokopedia product page, a share link, or a numeric product ID. Messy links are normalized automatically. |
 | `results_wanted` | Integer | No | `20` | Maximum number of reviews to save. |
 | `max_pages` | Integer | No | `5` | Maximum number of review pages to fetch. |
 | `sort_by` | String | No | `informative_score desc` | Review sort order. Options: `informative_score desc`, `create_time desc`, `rating desc`, `rating asc`. |
@@ -91,6 +93,18 @@ The Actor accepts review-page links, links with tracking parameters, and links w
   "results_wanted": 50,
   "max_pages": 10,
   "sort_by": "informative_score desc"
+}
+```
+
+### Product ID Input
+
+If you only have the numeric product ID, paste it directly:
+
+```json
+{
+  "product_url": "11869486942",
+  "results_wanted": 20,
+  "max_pages": 5
 }
 ```
 
@@ -150,7 +164,7 @@ Focus on positive feedback to study what buyers appreciate most:
 
 - Start with `results_wanted` between 20 and 50 to validate output before running larger collections.
 - Use product URLs that already have visible customer reviews. Products with no reviews will return an empty dataset.
-- For scheduled or automated pipelines, always pass the full product page URL so the Actor can resolve the correct product and metadata.
+- For scheduled or automated pipelines, pass the full product page URL or a numeric product ID. Share links also work, but Tokopedia can expire them, so a full product URL is more reliable.
 
 - Combine a sensible `max_pages` limit with scheduling so recurring runs stay predictable and low-cost.
 - Some reviews have no text, images, or timestamps. Missing fields are expected when the source does not publish that information, and empty values are removed from the dataset.
@@ -180,7 +194,13 @@ Yes. Apify datasets can be downloaded in CSV, Excel, JSON, XML, and other suppor
 
 ### Which product URL formats are supported?
 
-Any public Tokopedia product link works. The Actor trims extra spaces, adds the scheme when missing, keeps the path, and removes the `/review` suffix and tracking parameters. Standard, review, mobile, and shared Shop links all resolve to the same product.
+Any public Tokopedia product link works. The Actor trims extra spaces, adds the scheme when missing, keeps the path, and removes the `/review` suffix and tracking parameters. Standard, review, mobile, no-suffix, and share links all resolve to the same product. A bare numeric product ID also works.
+
+### Do Tokopedia share links work?
+
+Yes. Links from `tk.tokopedia.com` and `vt.tokopedia.com` are followed once to the product page. A share link that has expired, or that points to a shop instead of a product, stops with a clear message instead of returning an empty dataset.
+
+`tokopedia.link` links are not supported. Every sample tested on 2026-12-03 returned HTTP 404, so the Actor asks you to open the link and paste the full product URL.
 
 ### Why do some runs return fewer reviews than requested?
 

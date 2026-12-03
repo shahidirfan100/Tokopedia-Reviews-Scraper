@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-
 import { Actor, log } from 'apify';
 import { Dataset, sleep } from 'crawlee';
 import { Impit } from 'impit';
@@ -28,10 +26,27 @@ const HTTP1_FALLBACK_HEADERS = {
     'accept-language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
 };
 
-const REVIEWS_PER_PAGE = 10;
+const REVIEWS_PER_PAGE = 50; // API rejects limit > 50 with "Invalid Argument".
 const REQUEST_RETRIES = 4;
 const RETRY_MAX_DELAY_MS = 5000;
-const SEARCH_FIELDS = ['product_url', 'url', 'startUrl'];
+const SHARE_LINK_HOSTS = new Set(['tk.tokopedia.com', 'vt.tokopedia.com']);
+const UNSUPPORTED_SHORT_HOSTS = new Set(['tokopedia.link', 'tkp.me']);
+const NON_PRODUCT_SEGMENTS = new Set([
+    'p',
+    'search',
+    'find',
+    'rekomendasi',
+    'help',
+    'discovery',
+    'play',
+    'promo',
+    'campaign',
+    'login',
+    'register',
+    'cart',
+    'wishlist',
+    'order',
+]);
 
 await Actor.init();
 
@@ -82,26 +97,31 @@ const cleanUrl = (value) => {
 
 const normalizeTokopediaHost = (hostname) => hostname === 'tokopedia.com' || hostname.endsWith('.tokopedia.com');
 
-const normalizeProductUrl = (value) => {
-    if (!value || typeof value !== 'string') return null;
-
-    let candidate = value.trim();
+const toAbsoluteUrl = (value) => {
+    const candidate = String(value ?? '').trim();
     if (!candidate) return null;
+    if (/^https?:\/\//i.test(candidate)) return candidate;
+    return `https://${candidate.replace(/^\/+/, '')}`;
+};
 
-    if (!/^https?:\/\//i.test(candidate)) {
-        candidate = `https://${candidate.replace(/^\/+/, '')}`;
-    }
+const normalizeProductUrl = (value) => {
+    const candidate = toAbsoluteUrl(value);
+    if (!candidate) return null;
 
     try {
         const parsed = new URL(candidate);
-        if (!normalizeTokopediaHost(parsed.hostname.toLowerCase())) return null;
+        const hostname = parsed.hostname.toLowerCase();
+        if (!normalizeTokopediaHost(hostname) || SHARE_LINK_HOSTS.has(hostname)) return null;
 
         let pathname = parsed.pathname || '/';
         pathname = pathname.replace(/\/review\/?$/i, '');
         pathname = pathname.replace(/\/+$/, '');
 
-        if (!pathname || pathname === '/') return null;
-        return `${parsed.origin}${pathname}`;
+        const segments = pathname.split('/').filter(Boolean);
+        // shortcut: a product path has at least two segments; a one-segment path is a shop.
+        if (segments.length < 2 || NON_PRODUCT_SEGMENTS.has(segments[0].toLowerCase())) return null;
+
+        return `https://${parsed.host}${pathname}`;
     } catch {
         return null;
     }
@@ -119,29 +139,6 @@ const extractProductIdFromUrl = (productUrl) => {
         return matches[matches.length - 1];
     } catch {
         return null;
-    }
-};
-
-const hasUserProvidedSearch = (input) => {
-    if (!isRecord(input)) return false;
-
-    return SEARCH_FIELDS.some((field) => !isBlank(input[field]));
-};
-
-const mergeInput = (fallbackInput, rawInput) => ({
-    ...fallbackInput,
-    ...Object.fromEntries(
-        Object.entries(rawInput).filter(([key, value]) => !SEARCH_FIELDS.includes(key) || !isBlank(value)),
-    ),
-});
-
-const loadInputFallback = async () => {
-    try {
-        const content = await readFile('INPUT.json', 'utf8');
-        const parsed = JSON.parse(content);
-        return isRecord(parsed) ? parsed : {};
-    } catch {
-        return {};
     }
 };
 
@@ -226,6 +223,66 @@ const isImpitProfileReset = (error) => {
     if (message.includes('hyper::error')) return true;
     if (message.includes('internal_error') && message.includes('http')) return true;
     return false;
+};
+
+const followShareLink = async ({ client, url }) => {
+    for (let attempt = 0; attempt < IMPIT_PROFILE_ROTATION.length; attempt++) {
+        try {
+            const response = await client.impit.fetch(url, { method: 'GET', timeout: 20000 });
+            return response?.url || url;
+        } catch (error) {
+            if (!isImpitProfileReset(error) || !client.rotateProfile()) throw error;
+        }
+    }
+    throw new Error('Could not reach the Tokopedia share link.');
+};
+
+const resolveInput = async ({ client, value }) => {
+    const raw = String(value ?? '').trim();
+    if (!raw) return null;
+
+    if (/^\d{6,}$/.test(raw)) {
+        return { productId: raw, productUrl: raw };
+    }
+
+    const directUrl = normalizeProductUrl(raw);
+    if (directUrl) return { productUrl: directUrl };
+
+    const candidate = toAbsoluteUrl(raw);
+    let host;
+    try {
+        host = new URL(candidate).hostname.toLowerCase();
+    } catch {
+        return null;
+    }
+
+    if (UNSUPPORTED_SHORT_HOSTS.has(host)) {
+        throw new Error(
+            'This short link is not a Tokopedia product page. Open it in a browser and paste the full product URL.',
+        );
+    }
+
+    if (!SHARE_LINK_HOSTS.has(host)) return null;
+
+    const finalUrl = await followShareLink({ client, url: candidate });
+    let finalHost = '';
+    try {
+        finalHost = new URL(finalUrl).hostname.toLowerCase();
+    } catch {
+        finalHost = '';
+    }
+    if (!normalizeTokopediaHost(finalHost) || SHARE_LINK_HOSTS.has(finalHost)) {
+        throw new Error(
+            'This Tokopedia share link is expired or invalid. Open it in a browser and paste the full product URL.',
+        );
+    }
+
+    const productUrl = normalizeProductUrl(finalUrl);
+    if (!productUrl) {
+        throw new Error('This Tokopedia share link points to a shop or page, not a product. Paste the product URL.');
+    }
+
+    return { productUrl };
 };
 
 const fetchGraphql = async ({ client, url, payload, signal, timeoutMs }) => {
@@ -428,7 +485,7 @@ const resolveProductFromUrl = async ({ client, productUrl }) => {
             client,
             endpointName: 'getMiniProductInfo',
             payload,
-            timeoutMs: 60000,
+            timeoutMs: 25000,
         });
 
         const info = data?.productrevGetMiniProductInfo;
@@ -488,6 +545,9 @@ const fetchReviewsPage = async ({ client, productId, page, limit, sortBy }) => {
 
     const data = await requestGraphql({ client, endpointName: 'productReviewList', payload });
     const reviewResult = data?.productrevGetProductReviewList;
+    if (reviewResult == null) {
+        return { list: [], hasNext: false, totalReviews: 0 };
+    }
     if (!isRecord(reviewResult) || !Array.isArray(reviewResult.list)) {
         throw new Error('Review endpoint returned no review list.');
     }
@@ -553,10 +613,7 @@ const normalizeReviewItem = ({ rawReview, page, position, productContext, sortBy
 let runError = null;
 
 try {
-    const rawInput = (await Actor.getInput()) || {};
-    const fallbackInput = hasUserProvidedSearch(rawInput) ? {} : await loadInputFallback();
-    const input = mergeInput(fallbackInput, rawInput);
-    const usingFallbackSearch = !hasUserProvidedSearch(rawInput) && hasUserProvidedSearch(fallbackInput);
+    const input = (await Actor.getInput()) || {};
 
     const proxyInput = input.proxyConfiguration;
     const proxyEnabled =
@@ -580,17 +637,30 @@ try {
     const sortBy =
         typeof input.sort_by === 'string' && input.sort_by.trim() ? input.sort_by.trim() : 'informative_score desc';
 
-    const providedProductUrl = normalizeProductUrl(input.product_url || input.url || input.startUrl || null);
-    const sourceType = usingFallbackSearch ? 'default_url' : 'product_url';
+    const resolvedInput = await resolveInput({
+        client,
+        value: input.product_url || input.url || input.startUrl,
+    });
 
-    if (!providedProductUrl) {
-        throw new Error('Provide a valid Tokopedia product URL.');
+    if (!resolvedInput) {
+        throw new Error('Provide a Tokopedia product URL, share link, or product ID.');
     }
 
-    const productContext = await resolveProductFromUrl({
-        client,
-        productUrl: providedProductUrl,
-    });
+    const sourceType = resolvedInput.productId ? 'product_id' : 'product_url';
+
+    const productContext = resolvedInput.productId
+        ? {
+              productId: resolvedInput.productId,
+              productUrl: resolvedInput.productUrl,
+              productName: null,
+              shopId: null,
+              shopName: null,
+              productStatus: null,
+              productPrice: null,
+              totalSoldFmt: null,
+              totalDiscussion: null,
+          }
+        : await resolveProductFromUrl({ client, productUrl: resolvedInput.productUrl });
 
     if (!productContext?.productId) {
         throw new Error('Unable to determine Tokopedia product ID from the provided product URL.');
@@ -612,7 +682,7 @@ try {
             });
         } catch (error) {
             if (saved === 0) {
-                if (productContext.resolvedViaFallback && /not found/i.test(error.message)) {
+                if (productContext.resolvedViaFallback && /not found|invalid argument/i.test(error.message)) {
                     throw new Error('Product not found or no longer available at the provided URL.');
                 }
                 throw error;
