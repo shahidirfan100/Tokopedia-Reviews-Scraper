@@ -672,6 +672,7 @@ try {
     let saved = 0;
     let totalReviews = null;
     let hasNext = true;
+    const seenReviewIds = new Set();
 
     for (let page = 1; page <= maxPages && saved < resultsWanted && hasNext; page++) {
         let reviewResult;
@@ -706,20 +707,23 @@ try {
         }
 
         const remaining = resultsWanted - saved;
-        const sliced = list.slice(0, remaining);
-
-        const mapped = sliced
-            .map((review, index) =>
-                normalizeReviewItem({
-                    rawReview: review,
-                    page,
-                    position: (page - 1) * REVIEWS_PER_PAGE + index + 1,
-                    productContext,
-                    sortBy,
-                    sourceType,
-                }),
-            )
-            .filter(Boolean);
+        const mapped = [];
+        for (const [index, review] of list.entries()) {
+            const reviewId = review?.id == null ? '' : String(review.id).trim();
+            if (reviewId && seenReviewIds.has(reviewId)) continue;
+            const item = normalizeReviewItem({
+                rawReview: review,
+                page,
+                position: (page - 1) * REVIEWS_PER_PAGE + index + 1,
+                productContext,
+                sortBy,
+                sourceType,
+            });
+            if (!item) continue;
+            if (reviewId) seenReviewIds.add(reviewId);
+            mapped.push(item);
+            if (mapped.length >= remaining) break;
+        }
 
         if (mapped.length) {
             saved += mapped.length;
