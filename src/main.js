@@ -556,10 +556,13 @@ const fetchReviewsPage = async ({ client, productId, page, limit, sortBy }) => {
 };
 
 const normalizeReviewItem = ({ rawReview, page, position, productContext, sortBy, sourceType }) => {
-    const reviewTimestampNumber = Number(rawReview?.reviewCreateTime);
-    const reviewTimeIso = Number.isFinite(reviewTimestampNumber)
-        ? new Date(reviewTimestampNumber * 1000).toISOString()
-        : undefined;
+    const rawTimestamp = rawReview?.reviewCreateTime;
+    const timestampSeconds =
+        typeof rawTimestamp === 'number' || (typeof rawTimestamp === 'string' && rawTimestamp.trim())
+            ? Number(rawTimestamp)
+            : NaN;
+    const reviewDate = new Date(timestampSeconds * 1000);
+    const reviewTimeIso = Number.isFinite(reviewDate.getTime()) ? reviewDate.toISOString() : undefined;
 
     const imageUrls = (Array.isArray(rawReview?.imageAttachments) ? rawReview.imageAttachments : [])
         .map((image) => cleanUrl(image?.imageUrl) || cleanUrl(image?.imageThumbnailUrl))
