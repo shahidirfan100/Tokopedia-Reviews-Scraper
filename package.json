@@ -16,7 +16,7 @@
         "format:check": "prettier --check .",
         "lint": "eslint",
         "lint:fix": "eslint --fix",
-        "test": "echo \"No tests defined\""
+        "test": "node --test test/*.test.mjs"
     },
     "author": "Shahid Irfan",
     "license": "ISC",
